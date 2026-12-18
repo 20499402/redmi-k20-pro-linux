@@ -119,13 +119,13 @@ jobs:
             --kernel kernel \
             --header .github/assets/raphael-boot-header.b64 \
             --init-boot init_boot.img \
-            --zstd-ramdisk --keep-header-addrs --keep-cmdline \
+            --zstd-ramdisk \
             --out out/raphael-boot-v2-lite.img
           if python3 .github/scripts/package_raphael_boot.py \
               --kernel kernel \
               --header .github/assets/raphael-boot-header.b64 \
               --init-boot init_boot.img \
-              --zstd-ramdisk --keep-header-addrs --keep-cmdline \
+              --zstd-ramdisk \
               --tail tail.erofs \
               --max-bytes $((128 * 1024 * 1024)) \
               --out out/raphael-boot-v2-tail.img
