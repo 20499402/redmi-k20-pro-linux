@@ -1,0 +1,139 @@
+name: Package Raphael Denial boot v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: Actions run id that produced the v2 kernel artifact
+        required: true
+        default: "50374288737"
+        type: string
+      artifact_name:
+        description: Kernel artifact name from that run
+        required: true
+        default: raphael-denial-kernel-v2
+        type: string
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/package-raphael-boot-v2.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the repository scripts
+        uses: actions/checkout@v4
+
+      - name: Download the v2 Raphael kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'raphael-denial-kernel-v2' }}
+          path: kernel
+          run-id: ${{ inputs.kernel_run_id || '50374288737' }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl erofs-utils git python3 unzip zstd
+
+      - name: Download the official shared early userspace
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 5 -o denial-mobile.zip \
+            https://packages.denialwm.org/images/denial-mobile-2026.12.06.zip
+          echo "1df32991690296a087b768eefa43de86d39f7f921c34ef14196f2928a92c6666  denial-mobile.zip" | sha256sum -c -
+          unzip -p denial-mobile.zip denial-mobile-2026.12.06/init_boot.img > init_boot.img
+          test "$(stat -c %s init_boot.img)" = 8388608
+          echo "50162a4f241dfe6987f0fdf1e45c2ab685f835d1891f4791cfb2f2be4a04fff9  init_boot.img" | sha256sum -c -
+
+      - name: Get the Raphael firmware that userspace needs before root
+        run: |
+          git clone --depth 1 https://github.com/GengWei1997/firmware-xiaomi-raphael.git firmware
+
+      - name: Build the erofs modules and firmware tail
+        run: |
+          set -euxo pipefail
+          RELEASE="$(cat kernel/kernel-release.txt)"
+          mkdir -p modules-root stage
+          tar --zstd -xf kernel/raphael-modules.tar.zst -C modules-root
+          test -d "modules-root/lib/modules/$RELEASE"
+          cp -a "modules-root/lib/modules/$RELEASE" "stage/$RELEASE"
+          rm -f "stage/$RELEASE/build" "stage/$RELEASE/source"
+          install -m644 kernel/kernel.config "stage/$RELEASE/config"
+          install -m644 kernel/System.map "stage/$RELEASE/System.map"
+
+          mkdir -p "stage/$RELEASE/firmware"
+          for f in \
+            qcom/a630_sqe.fw \
+            qcom/a640_gmu.bin \
+            qcom/sm8150/Xiaomi/raphael/a640_zap.mbn \
+            goodix_gt9886_fw_f11.bin \
+            goodix_gt9886_cfg_f11.bin \
+            qca/crbtfw21.tlv \
+            qca/crnv21.bin \
+            ath10k/WCN3990/hw1.0/board.bin \
+            ath10k/WCN3990/hw1.0/firmware-5.bin \
+            qcom/sm8150/Xiaomi/raphael/adsp.mbn \
+            qcom/sm8150/Xiaomi/raphael/adspr.jsn \
+            qcom/sm8150/Xiaomi/raphael/adspua.jsn \
+            qcom/sm8150/Xiaomi/raphael/ipa_fws.mbn \
+            qcom/sm8150/Xiaomi/raphael/ipa_uc.mbn \
+            qcom/sm8150/Xiaomi/raphael/slpi_rp.mbn \
+            qcom/sm8150/Xiaomi/raphael/slpir.jsn \
+            qcom/sm8150/Xiaomi/raphael/slpius.jsn \
+            qcom/sm8150/Xiaomi/raphael/wlanmdsp.mbn
+          do
+            install -Dm644 "firmware/lib/firmware/$f" "stage/$RELEASE/firmware/$f"
+          done
+
+          mkfs.erofs --quiet -b4096 -zlz4hc --all-root -T0 tail.erofs stage
+          ls -lh tail.erofs
+          du -sh "stage/$RELEASE" modules-root
+
+      - name: Assemble zstd-ramdisk legacy boot v0 images
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          python3 .github/scripts/package_raphael_boot.py \
+            --kernel kernel \
+            --header .github/assets/raphael-boot-header.b64 \
+            --init-boot init_boot.img \
+            --zstd-ramdisk --keep-header-addrs --keep-cmdline \
+            --out out/raphael-boot-v2-lite.img
+          if python3 .github/scripts/package_raphael_boot.py \
+              --kernel kernel \
+              --header .github/assets/raphael-boot-header.b64 \
+              --init-boot init_boot.img \
+              --zstd-ramdisk --keep-header-addrs --keep-cmdline \
+              --tail tail.erofs \
+              --max-bytes $((128 * 1024 * 1024)) \
+              --out out/raphael-boot-v2-tail.img
+          then
+            echo "The v2 image with modules and firmware fits in boot." > out/RESULT.txt
+          else
+            echo "The v2 image with modules and firmware did not fit in boot." > out/RESULT.txt
+            rm -f out/raphael-boot-v2-tail.img
+          fi
+          cat kernel/kernel-release.txt >> out/RESULT.txt
+          cp kernel/kernel.config out/kernel.config
+          (cd out && sha256sum *.img > SHA256SUMS)
+          ls -lh out
+
+      - name: Upload boot images
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-boot-v2
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
