@@ -1,0 +1,94 @@
+name: Build Raphael kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/build-raphael-kernel.yml
+      - arch/arm64/configs/sm8150-xiaomi-raphael.config
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raphael-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out the Raphael branch
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio device-tree-compiler dwarves flex \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libelf-dev \
+            libncurses-dev libssl-dev python3 python3-dev python3-setuptools \
+            rsync xz-utils zstd
+
+      - name: Configure the Xiaomi Redmi K20 Pro kernel
+        run: |
+          set -euxo pipefail
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/kconfig/merge_config.sh -m .config \
+            arch/arm64/configs/sm8150-xiaomi-raphael.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E 'CONFIG_LOCALVERSION=|CONFIG_LOCALVERSION_AUTO|CONFIG_BUILTIN_DTB_NAME' .config
+
+      - name: Build Image, modules and the Raphael DTB
+        run: |
+          set -euxo pipefail
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image modules qcom/sm8150-xiaomi-raphael.dtb
+
+      - name: Stage kernel, modules and build metadata
+        run: |
+          set -euo pipefail
+          OUT="$PWD/out"
+          mkdir -p "$OUT"
+          RELEASE="$(cat include/config/kernel.release)"
+          DTB="arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael.dtb"
+
+          test -f "$DTB"
+          test -f arch/arm64/boot/Image
+          if [ -f arch/arm64/boot/Image.gz ]; then
+            cp arch/arm64/boot/Image.gz "$OUT/Image.gz"
+          else
+            gzip -n -9 -c arch/arm64/boot/Image > "$OUT/Image.gz"
+          fi
+
+          cp arch/arm64/boot/Image "$OUT/Image"
+          cp "$DTB" "$OUT/sm8150-xiaomi-raphael.dtb"
+          cat "$OUT/Image.gz" "$DTB" > "$OUT/Image.gz-dtb"
+          cp .config "$OUT/kernel.config"
+          cp System.map "$OUT/System.map"
+          printf '%s\n' "$RELEASE" > "$OUT/kernel-release.txt"
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+          tar -C "$OUT/modules" -cf - . | zstd -19 -T0 -o "$OUT/raphael-modules.tar.zst"
+          rm -rf "$OUT/modules"
+
+          (
+            cd "$OUT"
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' |
+              sort | xargs -d '\n' sha256sum > SHA256SUMS
+          )
+          echo "Kernel release: $RELEASE"
+          ls -lh "$OUT"
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-kernel-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
