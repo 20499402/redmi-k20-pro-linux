@@ -117,6 +117,8 @@ def main() -> None:
                     help="use this already-compressed zstd ramdisk instead of init_boot's ramdisk")
     ap.add_argument("--zstd-ramdisk", action="store_true",
                     help="compress the official Denial cpio as a zstd frame (needs zstd in PATH)")
+    ap.add_argument("--rndis-ramdisk", action="store_true",
+                    help="patch the official init to expose RNDIS with Windows-compatible class IDs")
     ap.add_argument("--gzip-ramdisk", action="store_true",
                     help="compress the official Denial cpio as gzip instead of keeping its LZ4 frame")
     ap.add_argument("--out", type=Path, required=True)
@@ -156,6 +158,12 @@ def main() -> None:
     cpio = lz4_legacy_decompress(ramdisk_lz4)
     if cpio[:6] not in (b"070701", b"070702"):
         raise SystemExit("early userspace is not a newc cpio archive")
+    if args.rndis_ramdisk:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        from patch_denial_init import patch_bytes
+        cpio = patch_bytes(cpio)
     # Keep the exact LZ4-legacy frame from the official init_boot. The
     # bootloader's LZ4 parser is stricter than a generic decoder, and this is
     # the already-published frame that Denial ships for its boot ramdisk.
