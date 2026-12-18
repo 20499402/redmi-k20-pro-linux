@@ -59,7 +59,17 @@ jobs:
 
       - name: Get the Raphael firmware that userspace needs before root
         run: |
-          git clone --depth 1 https://github.com/GengWei1997/firmware-xiaomi-raphael.git firmware
+          set -euxo pipefail
+          git config --global http.version HTTP/1.1
+          for attempt in 1 2 3 4 5; do
+            rm -rf firmware
+            if git clone --depth 1 https://github.com/GengWei1997/firmware-xiaomi-raphael.git firmware; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
+          test -f firmware/lib/firmware/qcom/a640_gmu.bin
 
       - name: Build the erofs modules and firmware tail
         run: |
