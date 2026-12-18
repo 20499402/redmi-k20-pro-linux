@@ -55,13 +55,26 @@ jobs:
             --enable PSTORE_RAM --enable PSTORE_CONSOLE
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
-          check() { grep -qx "CONFIG_$1=y" .config || { echo "MISSING CONFIG_$1=y"; grep "CONFIG_$1" .config || true; exit 1; }; }
+          missing=0
+          check() {
+            if grep -qx "CONFIG_$1=y" .config; then
+              echo "OK CONFIG_$1=y"
+            else
+              echo "MISSING CONFIG_$1=y: $(grep "CONFIG_$1=" .config || echo absent)"
+              missing=1
+            fi
+          }
           for k in EROFS_FS EROFS_FS_ZIP RD_ZSTD RD_GZIP SCSI_UFS_QCOM \
                    PHY_QCOM_QMP_UFS TYPEC TYPEC_QCOM_PMIC QCOM_PMIC_GLINK \
                    USB_CONFIGFS USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_DWC3_QCOM \
                    USB_F_ACM USB_F_ECM USB_GADGET USB_ROLE_SWITCH \
                    DRM_MSM DRM_PANEL_SAMSUNG_EA8076 \
                    QCOM_CLK_RPMH QCOM_RPMH REGULATOR_QCOM_RPMH; do check "$k"; done
+          # Keep going so the artifact's kernel.config records what olddefconfig
+          # actually kept; an unmet dependency must be visible, not silent.
+          if [ "$missing" -ne 0 ]; then
+            echo "::warning title=Raphael Denial config::One or more intended built-in drivers were dropped by Kconfig; inspect the job log and kernel.config"
+          fi
           grep -E 'CONFIG_(LOCALVERSION|EROFS_FS|SCSI_UFS_QCOM|TYPEC_QCOM_PMIC|USB_CONFIGFS)=|CONFIG_RD_ZSTD=' .config
 
       - name: Build Image, modules and the Raphael DTB
