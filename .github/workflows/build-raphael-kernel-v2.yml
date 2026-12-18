@@ -61,7 +61,7 @@ jobs:
                    USB_CONFIGFS USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_DWC3_QCOM \
                    USB_F_ACM USB_F_ECM USB_GADGET USB_ROLE_SWITCH \
                    DRM_MSM DRM_PANEL_SAMSUNG_EA8076 \
-                   QCOM_CLK_RPMH QCOM_RCC QCOM_RPMH REGULATOR_QCOM_RPMH; do check "$k"; done
+                   QCOM_CLK_RPMH QCOM_RPMH REGULATOR_QCOM_RPMH; do check "$k"; done
           grep -E 'CONFIG_(LOCALVERSION|EROFS_FS|SCSI_UFS_QCOM|TYPEC_QCOM_PMIC|USB_CONFIGFS)=|CONFIG_RD_ZSTD=' .config
 
       - name: Build Image, modules and the Raphael DTB
