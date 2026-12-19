@@ -1,0 +1,130 @@
+name: Build Raphael experimental camera kernel 7.1
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/build-raphael-camera-kernel-7.1.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raphael-experimental-camera-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out the pinned snowf14k3 Raphael 7.1 camera source
+        uses: actions/checkout@v4
+        with:
+          repository: snowf14k3/linux
+          ref: 3dff774e08c49b1cfacfaf1b3301375301ea8f8a
+          path: kernel-src
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio device-tree-compiler dwarves flex \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libelf-dev \
+            libncurses-dev libssl-dev python3 python3-dev python3-setuptools \
+            rsync xz-utils zstd
+
+      - name: Configure camera experiment with Denial early boot built-ins
+        working-directory: kernel-src
+        run: |
+          set -euxo pipefail
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/raphael.config
+
+          # Keep the UFS/configfs/Type-C stack built in for Denial's early
+          # initramfs, exactly as on the stable images.
+          ./scripts/config \
+            --enable EROFS_FS --enable EROFS_FS_ZIP \
+            --enable RD_ZSTD --enable RD_GZIP \
+            --enable SCSI_UFS_QCOM \
+            --enable PHY_QCOM_QMP_UFS --enable PHY_QCOM_QMP_COMBO \
+            --enable PHY_QCOM_QUSB2 --enable PHY_QCOM_USB_HS \
+            --enable TYPEC --enable TYPEC_QCOM_PMIC --enable QCOM_PMIC_GLINK \
+            --enable REGULATOR_QCOM_USB_VBUS --enable POWER_RESET_QCOM_PON \
+            --enable I2C_QCOM_GENI --enable QCOM_SPMI_ADC5 \
+            --enable PSTORE_RAM --enable PSTORE_CONSOLE
+
+          # snowf14k3's raphael.config enables the Raphael sensor/VCM/EEPROM
+          # modules but leaves the V4L2 CAMSS core to defaults. Select the
+          # full experimental graph explicitly so a successful build cannot
+          # hide a missing capture driver.
+          ./scripts/config \
+            --module MEDIA_SUPPORT --enable MEDIA_PLATFORM_SUPPORT \
+            --module VIDEO_DEV --module VIDEO_QCOM_CAMSS \
+            --module I2C_QCOM_CCI \
+            --module VIDEO_RAPHAEL_SENSORS --module VIDEO_DW9763 \
+            --module NVMEM_RAPHAEL_CAMERA_EEPROM \
+            --module V4L2_FLASH_LED_CLASS \
+            --module TI_DRV8846 --module AKM09970 \
+            --module CHARGER_QCOM_SMB1390
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+          for k in VIDEO_QCOM_CAMSS VIDEO_RAPHAEL_SENSORS VIDEO_DW9763 \
+                   NVMEM_RAPHAEL_CAMERA_EEPROM; do
+            grep -E "^CONFIG_${k}=[my]$" .config
+          done
+          grep -E 'CONFIG_(LOCALVERSION|VIDEO_QCOM_CAMSS|VIDEO_RAPHAEL_SENSORS|VIDEO_DW9763|NVMEM_RAPHAEL_CAMERA_EEPROM|I2C_QCOM_CCI|SMB1390|EROFS_FS|SCSI_UFS_QCOM|TYPEC_QCOM_PMIC)=' .config
+
+      - name: Build experimental camera Image, modules and Raphael DTB
+        working-directory: kernel-src
+        run: |
+          set -euxo pipefail
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image modules qcom/sm8150-xiaomi-raphael.dtb
+
+      - name: Stage camera kernel artifact with build metadata
+        working-directory: kernel-src
+        run: |
+          set -euo pipefail
+          OUT="$PWD/out"
+          mkdir -p "$OUT"
+          RELEASE="$(cat include/config/kernel.release)"
+          DTB="arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael.dtb"
+
+          test -f "$DTB"
+          test -f arch/arm64/boot/Image
+          if [ -f arch/arm64/boot/Image.gz ]; then
+            cp arch/arm64/boot/Image.gz "$OUT/Image.gz"
+          else
+            gzip -n -9 -c arch/arm64/boot/Image > "$OUT/Image.gz"
+          fi
+          cp arch/arm64/boot/Image "$OUT/Image"
+          cp "$DTB" "$OUT/sm8150-xiaomi-raphael.dtb"
+          cat "$OUT/Image.gz" "$DTB" > "$OUT/Image.gz-dtb"
+          cp .config "$OUT/kernel.config"
+          cp System.map "$OUT/System.map"
+          printf '%s\n' "$RELEASE" > "$OUT/kernel-release.txt"
+          printf '%s\n' "snowf14k3/linux 3dff774e08c49b1cfacfaf1b3301375301ea8f8a (raphael-7.1, camera capture experimental)" > "$OUT/source-commit.txt"
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+          tar -C "$OUT/modules" -cf - . | zstd -19 -T0 -o "$OUT/raphael-modules.tar.zst"
+          rm -rf "$OUT/modules"
+          (
+            cd "$OUT"
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' |
+              sort | xargs -d '\n' sha256sum > SHA256SUMS
+          )
+          echo "Experimental camera kernel release: $RELEASE"
+          ls -lh "$OUT"
+
+      - name: Upload experimental camera kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-camera-kernel-7.1
+          path: kernel-src/out/
+          if-no-files-found: error
+          retention-days: 14
