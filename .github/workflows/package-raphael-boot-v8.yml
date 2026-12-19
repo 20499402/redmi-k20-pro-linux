@@ -32,12 +32,12 @@ jobs:
       - name: Check out the repository scripts
         uses: actions/checkout@v4
 
-      - name: Download the v2 Raphael kernel artifact
+      - name: Download the battery-patched Raphael kernel artifact
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.artifact_name || 'raphael-denial-kernel-v2' }}
+          name: ${{ inputs.artifact_name || 'raphael-denial-kernel-v3' }}
           path: kernel
-          run-id: ${{ inputs.kernel_run_id || '50374288737' }}
+          run-id: ${{ inputs.kernel_run_id || '50456826087' }}
           repository: ${{ github.repository }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
