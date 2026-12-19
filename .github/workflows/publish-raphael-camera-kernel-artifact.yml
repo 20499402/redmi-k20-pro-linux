@@ -1,0 +1,44 @@
+name: Publish camera kernel artifact to mirror-friendly name
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/publish-raphael-camera-kernel-artifact.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  republish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Copy the already-built camera kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: raphael-camera-kernel-7.1
+          path: artifact
+          run-id: 50479885413
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check copied artifact contents
+        run: |
+          set -euxo pipefail
+          ls -lh artifact
+          test -s artifact/Image.gz-dtb
+          test -s artifact/raphael-modules.tar.zst
+          test -s artifact/kernel.config
+          test -s artifact/kernel-release.txt
+
+      - name: Upload mirror-friendly artifact copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-camera-kernel-71
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 14
