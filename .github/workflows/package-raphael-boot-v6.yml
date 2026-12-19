@@ -1,0 +1,195 @@
+name: Package Raphael Denial boot v6
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: Actions run id that produced the Raphael kernel artifact
+        required: true
+        default: "50374288737"
+        type: string
+      artifact_name:
+        description: Kernel artifact name from that run
+        required: true
+        default: raphael-denial-kernel-v2
+        type: string
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/package-raphael-boot-v6.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the repository scripts
+        uses: actions/checkout@v4
+
+      - name: Download the v2 Raphael kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'raphael-denial-kernel-v2' }}
+          path: kernel
+          run-id: ${{ inputs.kernel_run_id || '50374288737' }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl erofs-utils git python3 unzip zstd
+
+      - name: Download the official shared early userspace
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 5 -o denial-mobile.zip \
+            https://packages.denialwm.org/images/denial-mobile-2026.12.06.zip
+          echo "1df32991690296a087b768eefa43de86d39f7f921c34ef14196f2928a92c6666  denial-mobile.zip" | sha256sum -c -
+          unzip -p denial-mobile.zip denial-mobile-2026.12.06/init_boot.img > init_boot.img
+          test "$(stat -c %s init_boot.img)" = 8388608
+          echo "50162a4f241dfe6987f0fdf1e45c2ab685f835d1891f4791cfb2f2be4a04fff9  init_boot.img" | sha256sum -c -
+
+      - name: Get the Raphael firmware that userspace needs before root
+        run: |
+          set -euxo pipefail
+          git config --global http.version HTTP/1.1
+          for attempt in 1 2 3 4 5; do
+            rm -rf firmware
+            if git clone --depth 1 https://github.com/GengWei1997/firmware-xiaomi-raphael.git firmware; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
+          test -f firmware/lib/firmware/qcom/a640_gmu.bin
+
+      - name: Build the erofs modules and firmware tail
+        run: |
+          set -euxo pipefail
+          RELEASE="$(cat kernel/kernel-release.txt)"
+          mkdir -p modules-root stage
+          tar --zstd -xf kernel/raphael-modules.tar.zst -C modules-root
+          test -d "modules-root/lib/modules/$RELEASE"
+          cp -a "modules-root/lib/modules/$RELEASE" "stage/$RELEASE"
+          rm -f "stage/$RELEASE/build" "stage/$RELEASE/source"
+          install -m644 kernel/kernel.config "stage/$RELEASE/config"
+          install -m644 kernel/System.map "stage/$RELEASE/System.map"
+
+          mkdir -p "stage/$RELEASE/firmware"
+          for f in \
+            qcom/a630_sqe.fw \
+            qcom/a640_gmu.bin \
+            qcom/sm8150/Xiaomi/raphael/a640_zap.mbn \
+            goodix_gt9886_fw_f11.bin \
+            goodix_gt9886_cfg_f11.bin \
+            qca/crbtfw21.tlv \
+            qca/crnv21.bin \
+            ath10k/WCN3990/hw1.0/board.bin \
+            ath10k/WCN3990/hw1.0/firmware-5.bin \
+            qcom/sm8150/Xiaomi/raphael/adsp.mbn \
+            qcom/sm8150/Xiaomi/raphael/adspr.jsn \
+            qcom/sm8150/Xiaomi/raphael/adspua.jsn \
+            qcom/sm8150/Xiaomi/raphael/ipa_fws.mbn \
+            qcom/sm8150/Xiaomi/raphael/ipa_uc.mbn \
+            qcom/sm8150/Xiaomi/raphael/slpi_rp.mbn \
+            qcom/sm8150/Xiaomi/raphael/slpir.jsn \
+            qcom/sm8150/Xiaomi/raphael/slpius.jsn \
+            qcom/sm8150/Xiaomi/raphael/wlanmdsp.mbn
+          do
+            install -Dm644 "firmware/lib/firmware/$f" "stage/$RELEASE/firmware/$f"
+          done
+          # The modem image and the carrier config tree it asks tqftpserv for.
+          # The first v2 tail omitted both, so remoteproc1 stayed offline and
+          # WCN3990 (whose wlanmdsp.mbn is started by the modem) never ran.
+          MODEM_FW="firmware/lib/firmware/qcom/sm8150/Xiaomi/raphael"
+          MODEM_STAGE="stage/$RELEASE/firmware/qcom/sm8150/Xiaomi/raphael"
+          install -Dm644 "$MODEM_FW/modem.mbn" "$MODEM_STAGE/modem.mbn"
+          cp -a "$MODEM_FW/modem_pr" "$MODEM_STAGE/modem_pr"
+
+          # The shared early init copies systemd/system from the tail to
+          # /run/systemd/system.  Enable the privileged modem service there;
+          # the generic image ships it disabled for devices without a modem.
+          install -d "stage/$RELEASE/systemd/system/multi-user.target.wants"
+          ln -s /usr/lib/systemd/system/dmail.service \
+            "stage/$RELEASE/systemd/system/multi-user.target.wants/dmail.service"
+          # dmail reads the device description from the running kernel's
+          # modules folder.  Without it the service starts but stays disabled
+          # ("no device file: this phone's modem is not set up").
+          # SM8150 uses IPA v4.1: AP_MODEM_TX endpoint_id 2, AP_MODEM_RX 11.
+          install -d "stage/$RELEASE/dmail"
+          printf '%s\n' \
+            '# Xiaomi Redmi K20 Pro (raphael), SM8150 IPA v4.1' \
+            '[data]' \
+            'ipa_netdev = "rmnet_ipa0"' \
+            'dpm = { ep_type = "embedded", iface = 1, rx = 2, tx = 11 }' \
+            'qmap = "v5"' \
+            'dl_datagrams = 16' \
+            'dl_datagram_size = 8192' \
+            'mtu_max = 1492' \
+            '[ims]' \
+            'manufacturer = "Xiaomi"' \
+            'model = "Redmi K20 Pro"' \
+            'build = "RKQ1.200826.002"' \
+            'release = "11"' \
+            'sdk = "30"' \
+            'device = "raphael"' \
+            > "stage/$RELEASE/dmail/device.toml"
+          # The vendor unit's DeviceAllow=block-sd r does not cover this
+          # phone's UFS partition nodes (fsg is /dev/sde40), so rmtfs gets
+          # EPERM and the modem aborts its boot when it asks for its EFS.
+          # Runtime drop-in: lift only the device-gate for this root service.
+          install -d "stage/$RELEASE/systemd/system/rmtfs.service.d"
+          printf '%s\n' \
+            '[Service]' \
+            'DevicePolicy=auto' \
+            'DeviceAllow=' \
+            > "stage/$RELEASE/systemd/system/rmtfs.service.d/raphael-ufs.conf"
+
+          mkfs.erofs --quiet -b4096 -zlz4hc --all-root -T0 tail.erofs stage
+          ls -lh tail.erofs
+          du -sh "stage/$RELEASE" modules-root
+
+      - name: Assemble zstd-ramdisk legacy boot v0 images
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          python3 .github/scripts/package_raphael_boot.py \
+            --kernel kernel \
+            --header .github/assets/raphael-boot-header.b64 \
+            --init-boot init_boot.img \
+            --zstd-ramdisk --rndis-ramdisk \
+            --out out/raphael-boot-v6-lite.img
+          if python3 .github/scripts/package_raphael_boot.py \
+              --kernel kernel \
+              --header .github/assets/raphael-boot-header.b64 \
+              --init-boot init_boot.img \
+              --zstd-ramdisk --rndis-ramdisk \
+              --tail tail.erofs \
+              --max-bytes $((128 * 1024 * 1024)) \
+              --out out/raphael-boot-v6-tail.img
+          then
+            echo "The v6 image adds Raphael stock IMS identity to dmail device.toml for VoLTE." > out/RESULT.txt
+          else
+            echo "The v6 image adds Raphael stock IMS identity to dmail device.toml for VoLTE (did not fit)." > out/RESULT.txt
+            rm -f out/raphael-boot-v6-tail.img
+          fi
+          cat kernel/kernel-release.txt >> out/RESULT.txt
+          cp kernel/kernel.config out/kernel.config
+          (cd out && sha256sum *.img > SHA256SUMS)
+          ls -lh out
+
+      - name: Upload boot images
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-boot-v6
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
