@@ -1,0 +1,155 @@
+name: Rebuild Raphael r2 - GengWei 7.4.0 + Arch desktop config
+
+# Supersedes r1's 7.3 pin. raphael-v7.4.0 is GengWei's Linux 7.4 base with the
+# Raphael patch set copied onto it. master is a much larger Linux 7.5 dev tree
+# and is deliberately not used. No earlier Denial artifact or optional patch is
+# consumed here.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - denial-raphael-allinone
+    paths:
+      - .github/workflows/rebuild-r2-kernel74.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raphael-rebuild-r2-kernel74-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out pinned GengWei raphael-v7.4.0 baseline
+        uses: actions/checkout@v4
+        with:
+          repository: GengWei1997/linux
+          ref: d7b78c310a483cc6cfe061b90bbab41c277c9b83
+          path: kernel-src
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio device-tree-compiler dwarves flex \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libelf-dev \
+            libncurses-dev libssl-dev python3 python3-dev python3-setuptools \
+            rsync xz-utils zstd
+
+      - name: Configure clean r2 kernel on Linux 7.4
+        working-directory: kernel-src
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "d7b78c310a483cc6cfe061b90bbab41c277c9b83"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/kconfig/merge_config.sh -m .config \
+            arch/arm64/configs/sm8150-xiaomi-raphael.config
+
+          # Denial early userspace runs before any module loader. These are
+          # carried forward as independently verified boot prerequisites from
+          # the legacy evidence, not taken from an old kernel artifact.
+          ./scripts/config \
+            --enable EROFS_FS --enable EROFS_FS_ZIP \
+            --enable RD_ZSTD --enable RD_GZIP \
+            --enable SCSI_UFS_QCOM \
+            --enable PHY_QCOM_QMP_UFS --enable PHY_QCOM_QMP_COMBO \
+            --enable PHY_QCOM_QUSB2 --enable PHY_QCOM_USB_HS \
+            --enable TYPEC --enable TYPEC_QCOM_PMIC --enable QCOM_PMIC_GLINK \
+            --enable REGULATOR_QCOM_USB_VBUS --enable POWER_RESET_QCOM_PON \
+            --enable I2C_QCOM_GENI --enable QCOM_SPMI_ADC5 \
+            --enable PSTORE_RAM --enable PSTORE_CONSOLE
+
+          # Arch/Denial-facing generic interfaces, selected from the complete
+          # devices' shared baseline: denialwm/linux-perpetua perpetua/v7.3,
+          # arch/arm64/configs/mobile.config. These are not SM8350 hardware
+          # drivers and module compression is deliberately left unchanged.
+          ./scripts/config \
+            --enable USERFAULTFD \
+            --enable UDMABUF --enable DMABUF_HEAPS_SYSTEM --enable DMABUF_HEAPS_CMA \
+            --enable FW_LOADER_COMPRESS --enable FW_LOADER_COMPRESS_ZSTD \
+            --enable PSI --enable CFS_BANDWIDTH \
+            --enable UCLAMP_TASK --enable UCLAMP_TASK_GROUP \
+            --enable LRU_GEN --enable LRU_GEN_ENABLED \
+            --enable SECURITY_LANDLOCK \
+            --enable DEBUG_INFO_BTF --enable BPF_JIT_ALWAYS_ON \
+            --enable SCHED_CLASS_EXT
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+          # Fail fast if Kconfig drops any requested option.
+          missing=0
+          check() {
+            if grep -qx "CONFIG_$1=y" .config; then
+              echo "OK CONFIG_$1=y"
+            else
+              echo "MISSING CONFIG_$1=y: $(grep "CONFIG_$1=" .config || echo absent)"
+              missing=1
+            fi
+          }
+          for k in EROFS_FS EROFS_FS_ZIP RD_ZSTD RD_GZIP SCSI_UFS_QCOM \
+                   PHY_QCOM_QMP_UFS TYPEC TYPEC_QCOM_PMIC QCOM_PMIC_GLINK \
+                   USB_CONFIGFS USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_DWC3_QCOM \
+                   USB_F_ACM USB_F_ECM USB_GADGET USB_ROLE_SWITCH \
+                   DRM_MSM DRM_PANEL_SAMSUNG_EA8076 \
+                   QCOM_CLK_RPMH QCOM_RPMH REGULATOR_QCOM_RPMH; do check "$k"; done
+          for k in USERFAULTFD UDMABUF DMABUF_HEAPS_SYSTEM DMABUF_HEAPS_CMA \
+                   FW_LOADER_COMPRESS FW_LOADER_COMPRESS_ZSTD PSI CFS_BANDWIDTH \
+                   UCLAMP_TASK UCLAMP_TASK_GROUP LRU_GEN LRU_GEN_ENABLED \
+                   SECURITY_LANDLOCK DEBUG_INFO_BTF BPF_JIT_ALWAYS_ON \
+                   SCHED_CLASS_EXT; do check "$k"; done
+          test "$missing" -eq 0
+          grep -E 'CONFIG_(LOCALVERSION|EROFS_FS|SCSI_UFS_QCOM|TYPEC_QCOM_PMIC|USB_CONFIGFS|USERFAULTFD|UDMABUF|FW_LOADER_COMPRESS|PSI|DEBUG_INFO_BTF|SCHED_CLASS_EXT)=' .config
+
+      - name: Build clean r2 Image, modules and Raphael DTB
+        working-directory: kernel-src
+        run: |
+          set -euxo pipefail
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image modules qcom/sm8150-xiaomi-raphael.dtb
+
+      - name: Stage clean r2 artifact with provenance
+        working-directory: kernel-src
+        run: |
+          set -euo pipefail
+          OUT="$PWD/out"
+          mkdir -p "$OUT"
+          RELEASE="$(cat include/config/kernel.release)"
+          DTB="arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael.dtb"
+          test -f "$DTB"
+          test -f arch/arm64/boot/Image
+          if [ -f arch/arm64/boot/Image.gz ]; then
+            cp arch/arm64/boot/Image.gz "$OUT/Image.gz"
+          else
+            gzip -n -9 -c arch/arm64/boot/Image > "$OUT/Image.gz"
+          fi
+          cp arch/arm64/boot/Image "$OUT/Image"
+          cp "$DTB" "$OUT/sm8150-xiaomi-raphael.dtb"
+          cat "$OUT/Image.gz" "$DTB" > "$OUT/Image.gz-dtb"
+          cp .config "$OUT/kernel.config"
+          cp System.map "$OUT/System.map"
+          printf '%s\n' "$RELEASE" > "$OUT/kernel-release.txt"
+          printf '%s\n' "GengWei1997/linux raphael-v7.4.0 d7b78c310a483cc6cfe061b90bbab41c277c9b83" > "$OUT/source-commit.txt"
+          printf '%s\n' "clean rebuild r2 on GengWei Linux 7.4.0: no battery/Venus/camera patch; generic Arch/Denial config only" > "$OUT/build-notes.txt"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+          tar -C "$OUT/modules" -cf - . | zstd -19 -T0 -o "$OUT/raphael-modules.tar.zst"
+          rm -rf "$OUT/modules"
+          (
+            cd "$OUT"
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' |
+              sort | xargs -d '\n' sha256sum > SHA256SUMS
+          )
+          echo "Clean rebuild r2 (Linux 7.4.0) kernel release: $RELEASE"
+          ls -lh "$OUT"
+
+      - name: Upload clean r2 kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-rebuild-r2-kernel74
+          path: kernel-src/out/
+          if-no-files-found: error
+          retention-days: 14
