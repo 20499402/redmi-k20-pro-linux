@@ -60,7 +60,8 @@ jobs:
           test -d "$RUST_LIB_SRC"
           rustc-1.85 --version
           bindgen-0.71 --version
-          make ARCH=arm64 defconfig
+          MKVARS="ARCH=arm64 LLVM=1 RUSTC=rustc-1.85 RUSTDOC=rustdoc-1.85 RUSTFMT=rustfmt-1.85 CLIPPY_DRIVER=clippy-driver-1.85 BINDGEN=bindgen-0.71"
+          make $MKVARS defconfig
           ./scripts/kconfig/merge_config.sh -m .config \
             arch/arm64/configs/sm8150-xiaomi-raphael.config
 
@@ -120,8 +121,8 @@ jobs:
             --enable F2FS_FS --enable F2FS_FS_SECURITY \
             --enable F2FS_FS_COMPRESSION --enable F2FS_UNFAIR_RWSEM \
             --enable PM_AUTOSLEEP --enable PM_WAKELOCKS
-          make ARCH=arm64 olddefconfig
-          make ARCH=arm64 rustavailable
+          make $MKVARS olddefconfig
+          make $MKVARS rustavailable
 
           # Fail fast if Kconfig drops any requested option.
           missing=0
@@ -184,7 +185,8 @@ jobs:
           export RUSTFMT=rustfmt-1.85 CLIPPY_DRIVER=clippy-driver-1.85
           export BINDGEN=bindgen-0.71
           export RUST_LIB_SRC="$(ls -d /usr/src/rustc-1.85*/library | head -1)"
-          make -j"$(nproc)" ARCH=arm64 \
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 RUSTC=rustc-1.85 RUSTDOC=rustdoc-1.85 \
+            RUSTFMT=rustfmt-1.85 CLIPPY_DRIVER=clippy-driver-1.85 BINDGEN=bindgen-0.71 \
             Image modules qcom/sm8150-xiaomi-raphael.dtb
 
       - name: Stage clean r2 artifact with provenance
