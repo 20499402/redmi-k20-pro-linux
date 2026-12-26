@@ -36,17 +36,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio device-tree-compiler dwarves flex \
+            bc bison bindgen-0.71 build-essential clang cpio \
+            device-tree-compiler dwarves flex libclang-dev llvm lld \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libelf-dev \
             libncurses-dev libssl-dev python3 python3-dev python3-setuptools \
-            rsync xz-utils zstd
+            rsync xz-utils zstd rustc-1.85 rust-1.85-src rustfmt-1.85 \
+            rust-1.85-clippy
+          sudo ln -sf /usr/lib/rust-1.85/bin/rustfmt /usr/bin/rustfmt-1.85
+          sudo ln -sf /usr/lib/rust-1.85/bin/clippy-driver /usr/bin/clippy-driver-1.85
 
       - name: Configure clean r2 kernel on Linux 7.4
         working-directory: kernel-src
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "d7b78c310a483cc6cfe061b90bbab41c277c9b83"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          # GengWei 7.4 has Rust Binder only. Follow the tool's Ubuntu 24.04
+          # versioned-toolchain instructions from Documentation/rust/quick-start.
+          export LLVM=1 RUSTC=rustc-1.85 RUSTDOC=rustdoc-1.85
+          export RUSTFMT=rustfmt-1.85 CLIPPY_DRIVER=clippy-driver-1.85
+          export BINDGEN=bindgen-0.71
+          export RUST_LIB_SRC="$(ls -d /usr/src/rustc-1.85*/library | head -1)"
+          test -d "$RUST_LIB_SRC"
+          rustc-1.85 --version
+          bindgen-0.71 --version
+          make ARCH=arm64 defconfig
           ./scripts/kconfig/merge_config.sh -m .config \
             arch/arm64/configs/sm8150-xiaomi-raphael.config
 
@@ -100,13 +113,14 @@ jobs:
             --module IP_NF_NAT --module IP_NF_RAW \
             --module IP_NF_TARGET_MASQUERADE --module IP_NF_TARGET_REDIRECT \
             --module IP6_NF_NAT --module IP6_NF_RAW --module IP6_NF_TARGET_MASQUERADE \
-            --enable ANDROID_BINDER_IPC --enable ANDROID_BINDERFS \
+            --enable RUST --enable ANDROID_BINDER_IPC_RUST \
             --set-str ANDROID_BINDER_DEVICES "binder,hwbinder,vndbinder" \
             --enable CGROUP_NET_PRIO --module NET_CLS_CGROUP \
             --enable F2FS_FS --enable F2FS_FS_SECURITY \
             --enable F2FS_FS_COMPRESSION --enable F2FS_UNFAIR_RWSEM \
             --enable PM_AUTOSLEEP --enable PM_WAKELOCKS
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make ARCH=arm64 olddefconfig
+          make ARCH=arm64 rustavailable
 
           # Fail fast if Kconfig drops any requested option.
           missing=0
@@ -133,8 +147,8 @@ jobs:
                    FW_LOADER_COMPRESS FW_LOADER_COMPRESS_ZSTD PSI CFS_BANDWIDTH \
                    UCLAMP_TASK UCLAMP_TASK_GROUP LRU_GEN LRU_GEN_ENABLED \
                    SECURITY_LANDLOCK DEBUG_INFO_BTF BPF_JIT_ALWAYS_ON \
-                   SCHED_CLASS_EXT NF_TABLES_INET ANDROID_BINDER_IPC \
-                   ANDROID_BINDERFS CGROUP_NET_PRIO F2FS_FS F2FS_FS_SECURITY \
+                   SCHED_CLASS_EXT NF_TABLES_INET RUST \
+                   ANDROID_BINDER_IPC_RUST CGROUP_NET_PRIO F2FS_FS F2FS_FS_SECURITY \
                    F2FS_FS_COMPRESSION PM_AUTOSLEEP PM_WAKELOCKS; do check "$k"; done
           check_mod() {
             if grep -Eq "^CONFIG_$1=[my]$" .config; then
@@ -156,7 +170,11 @@ jobs:
         working-directory: kernel-src
         run: |
           set -euxo pipefail
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          export LLVM=1 RUSTC=rustc-1.85 RUSTDOC=rustdoc-1.85
+          export RUSTFMT=rustfmt-1.85 CLIPPY_DRIVER=clippy-driver-1.85
+          export BINDGEN=bindgen-0.71
+          export RUST_LIB_SRC="$(ls -d /usr/src/rustc-1.85*/library | head -1)"
+          make -j"$(nproc)" ARCH=arm64 \
             Image modules qcom/sm8150-xiaomi-raphael.dtb
 
       - name: Stage clean r2 artifact with provenance
@@ -181,7 +199,7 @@ jobs:
           cp System.map "$OUT/System.map"
           printf '%s\n' "$RELEASE" > "$OUT/kernel-release.txt"
           printf '%s\n' "GengWei1997/linux raphael-v7.4.0 d7b78c310a483cc6cfe061b90bbab41c277c9b83" > "$OUT/source-commit.txt"
-          printf '%s\n' "r6 candidate: r2 clean GengWei Linux 7.4.0 + Droidloom prerequisites (nftables/NAT, Binder/BinderFS, F2FS, wakelocks); no battery/tracing/Venus/camera patch" > "$OUT/build-notes.txt"
+          printf '%s\n' "r6 candidate: r2 clean GengWei Linux 7.4.0 + Droidloom prerequisites (nftables/NAT, Rust Binder, F2FS, wakelocks), built LLVM=1 with Rust1.85; no battery/tracing/Venus/camera patch" > "$OUT/build-notes.txt"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
           tar -C "$OUT/modules" -cf - . | zstd -19 -T0 -o "$OUT/raphael-modules.tar.zst"
