@@ -76,6 +76,7 @@ jobs:
             --enable UCLAMP_TASK --enable UCLAMP_TASK_GROUP \
             --enable LRU_GEN --enable LRU_GEN_ENABLED \
             --enable SECURITY_LANDLOCK \
+            --disable DEBUG_INFO_REDUCED \
             --enable DEBUG_INFO_BTF --enable BPF_JIT_ALWAYS_ON \
             --enable SCHED_CLASS_EXT
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
@@ -91,11 +92,16 @@ jobs:
             fi
           }
           for k in EROFS_FS EROFS_FS_ZIP RD_ZSTD RD_GZIP SCSI_UFS_QCOM \
-                   PHY_QCOM_QMP_UFS TYPEC TYPEC_QCOM_PMIC QCOM_PMIC_GLINK \
+                   PHY_QCOM_QMP_UFS TYPEC QCOM_PMIC_GLINK \
                    USB_CONFIGFS USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_DWC3_QCOM \
                    USB_F_ACM USB_F_ECM USB_GADGET USB_ROLE_SWITCH \
                    DRM_MSM DRM_PANEL_SAMSUNG_EA8076 \
                    QCOM_CLK_RPMH QCOM_RPMH REGULATOR_QCOM_RPMH; do check "$k"; done
+          # GengWei's Raphael fragment keeps TYPEC_QCOM_PMIC=m even after
+          # scripts/config --enable (Kconfig dependency); the earlier v5/v8
+          # evidence showed the module is loaded and the gadget works. Require
+          # m/y rather than falsely demanding built-in y.
+          grep -Eq '^CONFIG_TYPEC_QCOM_PMIC=[my]$' .config
           for k in USERFAULTFD UDMABUF DMABUF_HEAPS_SYSTEM DMABUF_HEAPS_CMA \
                    FW_LOADER_COMPRESS FW_LOADER_COMPRESS_ZSTD PSI CFS_BANDWIDTH \
                    UCLAMP_TASK UCLAMP_TASK_GROUP LRU_GEN LRU_GEN_ENABLED \
