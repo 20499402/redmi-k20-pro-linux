@@ -49,6 +49,7 @@ jobs:
         working-directory: kernel-src
         run: |
           set -euxo pipefail
+          exec > >(tee "$PWD/r6-config.log") 2>&1
           test "$(git rev-parse HEAD)" = "d7b78c310a483cc6cfe061b90bbab41c277c9b83"
           # GengWei 7.4 has Rust Binder only. Follow the tool's Ubuntu 24.04
           # versioned-toolchain instructions from Documentation/rust/quick-start.
@@ -165,6 +166,15 @@ jobs:
           grep -qx 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' .config
           test "$missing" -eq 0
           grep -E 'CONFIG_(LOCALVERSION|EROFS_FS|SCSI_UFS_QCOM|TYPEC_QCOM_PMIC|USB_CONFIGFS|USERFAULTFD|UDMABUF|FW_LOADER_COMPRESS|PSI|DEBUG_INFO_BTF|SCHED_CLASS_EXT)=' .config
+
+      - name: Upload r6 configure diagnostics even when assertions fail
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-r6-config-diag-${{ github.run_id }}
+          path: kernel-src/r6-config.log
+          if-no-files-found: warn
+          retention-days: 2
 
       - name: Build clean r2 Image, modules and Raphael DTB
         working-directory: kernel-src
