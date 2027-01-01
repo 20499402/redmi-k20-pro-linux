@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply raphael per-device volume setting
+PartOf=pipewire.service
+After=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/device-volume.sh
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target
