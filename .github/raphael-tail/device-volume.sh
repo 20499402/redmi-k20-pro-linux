@@ -1,10 +1,10 @@
 #!/bin/sh
 # raphael: apply the per-device "maximum volume" setting to the active sink.
 #
-# This is a SETTING, not a clamp.  The level that the top of the volume scale
-# maps to is now:
-#   Speaker     0.80   (previous maximum 1.00, lowered 20%)
-#   Headphones  0.90   (previous maximum 1.00, lowered 10%)
+# This is a SETTING, not a clamp.  Applied only when the output device
+# appears or changes (boot, jack in/out), so both paths start at 25%:
+#   Speaker     0.25
+#   Headphones  0.25
 #
 # The value is applied once when the output device appears or changes (boot,
 # jack in/out).  After that nothing watches or pulls the volume back: the
@@ -20,8 +20,8 @@ while true; do
     dev=$(wpctl inspect "$TGT" 2>/dev/null |
           sed -n 's/.*device.profile.description = "\(.*\)"/\1/p' | head -1)
     case "$dev" in
-        Speaker)     setting=0.80 ;;
-        Headphones)  setting=0.90 ;;
+        Speaker)     setting=0.25 ;;
+        Headphones)  setting=0.25 ;;
         *)           setting="" ;;
     esac
 
