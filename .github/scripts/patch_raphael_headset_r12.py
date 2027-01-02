@@ -27,11 +27,15 @@ WCD = Path("sound/soc/codecs/wcd934x.c")
 
 
 def read(p: Path) -> str:
-    return p.read_text(encoding="utf-8", newline="")
+    # open() with newline="" is Python 3.10 compatible; Path.read_text(newline=...)
+    # was only added in Python 3.13 and fails on the Ubuntu Actions runner.
+    with p.open("r", encoding="utf-8", newline="") as f:
+        return f.read()
 
 
 def write(p: Path, s: str) -> None:
-    p.write_text(s, encoding="utf-8", newline="")
+    with p.open("w", encoding="utf-8", newline="") as f:
+        f.write(s)
 
 
 def replace_once(s: str, old: str, new: str, label: str) -> str:
