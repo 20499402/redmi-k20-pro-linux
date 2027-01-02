@@ -185,7 +185,7 @@
 				assigned-clock-rates = <19200000>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&camera_mclk0_default>;
-				reset-gpios = <&tlmm 28 GPIO_ACTIVE_HIGH>;
+				reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
 				aux-supply = <&vreg_l17a_3p0>;
 				dovdd-supply = <&camera_vio>;
 				avdd-supply = <&vreg_bob>;
@@ -210,7 +210,7 @@
 				assigned-clock-rates = <19200000>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&camera_mclk2_default>;
-				reset-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+				reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
 				aux-supply = <&vreg_l17a_3p0>;
 				dovdd-supply = <&camera_vio>;
 				avdd-supply = <&vreg_bob>;
@@ -242,7 +242,7 @@
 				assigned-clock-rates = <19200000>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&camera_mclk1_default>;
-				reset-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+				reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
 				aux-supply = <&vreg_l17a_3p0>;
 				dovdd-supply = <&camera_vio>;
 				avdd-supply = <&vreg_bob>;
@@ -295,7 +295,7 @@
 				assigned-clock-rates = <19200000>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&camera_mclk3_default>;
-				reset-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+				reset-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;
 				aux-supply = <&vreg_l17a_3p0>;
 				dovdd-supply = <&camera_vio>;
 				avdd-supply = <&vreg_bob>;

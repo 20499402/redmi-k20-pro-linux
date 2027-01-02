@@ -10,6 +10,10 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 
+&pm8150l_lpg {
+	status = "okay";
+};
+
 / {
 	popup_camera_motor: motor {
 		compatible = "ti,drv8846";
@@ -23,11 +27,11 @@
 		enable-gpios = <&tlmm 130 GPIO_ACTIVE_HIGH>;
 		fault-gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
 
-		ti,rampup-period-ns = <625000>;
+		ti,rampup-period-ns = <638750>;
 		ti,rampup-duration-ms = <50>;
-		ti,high-period-ns = <52083>;
+		ti,high-period-ns = <53230>;
 		ti,high-duration-ms = <720>;
-		ti,rampdown-period-ns = <625000>;
+		ti,rampdown-period-ns = <638750>;
 		ti,rampdown-duration-ms = <50>;
 		ti,step-mode = <2>;
 
@@ -41,7 +45,7 @@
 		pins = "gpio10";
 		function = PMIC_GPIO_FUNC_FUNC1;
 		power-source = <1>;
-		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		qcom,drive-strength = <3>;
 		bias-disable;
 		drive-push-pull;
 		output-low;
