@@ -75,7 +75,7 @@ jobs:
           PATCH=../builder/.github/scripts/patch_raphael_camss_m1.py
           ASSETS=../builder/.github/raphael-m1
           sha256sum "$PATCH" "$ASSETS"/*
-          test "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "efc32f23bbe9b338116694cea74123ec3a784a8c16c919753d91ec85f1624b39"
+          test "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "6b6184974490b02f54b73937893cba2ad8dd42552e1a5497c72ed6d615387c8d"
           python3 "$PATCH" --assets "$ASSETS"
           grep -q '"qcom,sm8150-camss"' drivers/media/platform/qcom/camss/camss.c
           grep -q 'CAMSS_8150' drivers/media/platform/qcom/camss/camss.h

@@ -2,11 +2,19 @@
 """r11-M1: minimal SM8150 CAMSS port for the GengWei raphael-v7.4.0 kernel.
 
 Run from the kernel source root (workflow working-directory: kernel-src), with
-the repository checked out as ../builder. Only four source files are touched:
+the repository checked out as ../builder. Five source files are touched:
 
   drivers/media/platform/qcom/camss/camss.h     enum CAMSS_8150
   drivers/media/platform/qcom/camss/camss.c     sm8150 resource arrays,
                                                 sm8150_resources, dt_match
+  drivers/media/platform/qcom/camss/camss-vfe.c add `case CAMSS_8150:` to the
+                                                per-version switches in
+                                                vfe_src_pad_code() and
+                                                vfe_bpl_align_rdi() (r14c fix:
+                                                without it every format op
+                                                WARNs "Unsupported HW version"
+                                                and returns code 0, so braun
+                                                shot fails with -EINVAL)
   arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael.dts   include the new dtsi
   arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael-camera-m1.dtsi  (new)
 
@@ -97,6 +105,25 @@ def main():
         '\t{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },\n',
         "camss_dt_match")
 
+    # r14c: teach the per-version switches in camss-vfe.c about CAMSS_8150.
+    # The SM8150 port reuses the SDM845-era VFE 170 ops and format tables, so
+    # CAMSS_8150 belongs in the same case groups.  vfe_src_pad_code(): the
+    # second group starts with CAMSS_660 (unique); RAW10 sinks hit its default
+    # case which passes sink_code through.  vfe_bpl_align_rdi(): group with
+    # the 16-byte alignment branch used by the same VFE generation.
+    vfe_path = Path("drivers/media/platform/qcom/camss/camss-vfe.c")
+    vfe = read(vfe_path)
+    if "case CAMSS_8150" in vfe:
+        fail("case CAMSS_8150 already present in camss-vfe.c")
+    vfe = replace_once(vfe, "\tcase CAMSS_660:\n",
+                       "\tcase CAMSS_8150:\n\tcase CAMSS_660:\n",
+                       "vfe_src_pad_code CAMSS_660 case group")
+    vfe = replace_once(
+        vfe, "\tint ret = 8;\n\n\tswitch (vfe->camss->res->version) {\n\tcase CAMSS_6150:\n",
+        "\tint ret = 8;\n\n\tswitch (vfe->camss->res->version) {\n\tcase CAMSS_8150:\n\tcase CAMSS_6150:\n",
+        "vfe_bpl_align_rdi case group")
+    write(vfe_path, vfe)
+
     include_line = '#include "sm8150-xiaomi-raphael-camera-m1.dtsi"\n'
     if include_line in dts:
         fail("dtsi include already present")
@@ -121,6 +148,8 @@ def main():
         ("csiphy_res_8150" in c_code, "resource arrays not written"),
         ("vfe_formats_pix_8150" not in c_code, "7.1-only PIX symbol leaked"),
         ("formats_pix_sink" not in c_code, "7.1-only field leaked"),
+        (read(vfe_path).count("case CAMSS_8150") == 2,
+         "camss-vfe.c CAMSS_8150 case groups not written"),
         (include_line in read(dts_path), "dtsi include not written"),
         ('compatible = "qcom,sm8150-camss";' in read(dtsi_path), "DT compatible missing"),
         ('status = "okay"' in read(dtsi_path), "DT node not enabled"),
