@@ -8,14 +8,18 @@ Evidence on device (2027-01-02, repeated headphone plug/unplug):
   wcd934x-codec: overflow error on RX port 0, value 1/5
   wcd934x-codec: Port Closed RX port 0/1
 
-Three kernel-side fixes, no user-space volume/quality changes:
-  1. drivers/slimbus/qcom-ngd-ctrl.c: stop 100 ms runtime autosuspend so the
-     SLIMbus DMA / framer does not re-negotiate during jack events and short
-     audio gaps.
-  2. sound/soc/codecs/wcd934x.c: retry the MBHC impedance ramp up to 4 times
+Two kernel-side fixes, no user-space volume/quality changes:
+  1. sound/soc/codecs/wcd934x.c: retry the MBHC impedance ramp up to 4 times
      when ADC returns x1=0, avoiding false 0 ohms / MONO plug classification.
-  3. sound/soc/codecs/wcd934x.c: raise the SLIM RX/TX port watermark from
+  2. sound/soc/codecs/wcd934x.c: raise the SLIM RX/TX port watermark from
      12 to 15 bytes for extra FIFO headroom against bus wake-up jitter.
+
+r12b (2027-01-02): REVERTED the qcom-ngd-ctrl.c autosuspend change.  Removing
+pm_runtime_use_autosuspend() / pm_runtime_set_autosuspend_delay(100) caused
+"capability exchange timed-out" every second from boot 10.88s onward, so
+WCD934x never enumerated and audio was completely dead.  A/B verified on the
+device: r9 (upstream PM) = 0 timeouts + "SLIM SAT: Rcvd master capability";
+r13/r12 = 100+ timeouts and no sound.  Keep upstream SLIMbus PM untouched.
 """
 
 from pathlib import Path
@@ -43,25 +47,6 @@ def replace_once(s: str, old: str, new: str, label: str) -> str:
         raise SystemExit(f"FAIL: {label}: expected 1 match, got {s.count(old)}")
     return s.replace(old, new, 1)
 
-
-NGD_OLD = (
-    "\tpm_runtime_use_autosuspend(dev);\n"
-    "\tpm_runtime_set_autosuspend_delay(dev, 100);\n"
-    "\tpm_runtime_set_suspended(dev);\n"
-    "\tpm_runtime_enable(dev);\n"
-)
-NGD_NEW = (
-    "\t/*\n"
-    "\t * Raphael / WCD9340: a 100 ms runtime autosuspend tears down the\n"
-    "\t * SLIMbus DMA channel between short audio bursts and jack events.\n"
-    "\t * Every wake-up re-negotiates master capability while the codec\n"
-    "\t * RX FIFO is live, causing RX port overflow and \"Port Closed\" a\n"
-    "\t * few seconds into headphone playback.  Keep the bus awake.\n"
-    "\t */\n"
-    "\tpm_runtime_dont_use_autosuspend(dev);\n"
-    "\tpm_runtime_set_suspended(dev);\n"
-    "\tpm_runtime_enable(dev);\n"
-)
 
 WM_OLD = (
     "#define WCD934X_SLIM_WATER_MARK_VAL \\\n"
@@ -136,11 +121,10 @@ ZDET_NEW = (
 
 
 def main() -> None:
+    # r12b: leave drivers/slimbus/qcom-ngd-ctrl.c at upstream PM settings.
     ngd = read(NGD)
-    ngd = replace_once(ngd, NGD_OLD, NGD_NEW, "ngd autosuspend")
-    assert "pm_runtime_set_autosuspend_delay(dev, 100)" not in ngd
-    assert "pm_runtime_dont_use_autosuspend(dev);" in ngd
-    write(NGD, ngd)
+    assert "pm_runtime_set_autosuspend_delay(dev, 100);" in ngd
+    assert "pm_runtime_get_noresume(dev);" in ngd
 
     wcd = read(WCD)
     wcd = replace_once(wcd, WM_OLD, WM_NEW, "watermark")
@@ -151,7 +135,7 @@ def main() -> None:
     assert "Impedance detect ramp error" in wcd
     write(WCD, wcd)
 
-    print("r12-headset patch applied cleanly")
+    print("r12b-headset patch applied cleanly")
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ jobs:
           set -euxo pipefail
           PATCH=../builder/.github/scripts/patch_raphael_headset_r12.py
           sha256sum "$PATCH"
-          test "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "ed1ec8e809accde276d37d2e2729ba48d2b0f069e5e1652a5545261c8bc47a73"
+          test "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "f10b6301ab869fed446ba43fee7863f6c01dcea744b7464f36e376a7bd7ac2cf"
           python3 "$PATCH"
           ! grep -q 'pm_runtime_set_autosuspend_delay(dev, 100)' drivers/slimbus/qcom-ngd-ctrl.c
           grep -q 'pm_runtime_dont_use_autosuspend(dev);' drivers/slimbus/qcom-ngd-ctrl.c
