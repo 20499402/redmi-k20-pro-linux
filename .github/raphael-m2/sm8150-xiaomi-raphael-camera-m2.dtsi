@@ -195,7 +195,7 @@
 				port {
 					imx586_out: endpoint {
 						remote-endpoint = <&camss_phy0_in>;
-						data-lanes = <1 2 3 4>;
+						data-lanes = <0 1 2 3>;
 						link-frequencies = /bits/ 64 <1049600000 574400000 870400000 363200000 916800000>;
 					};
 				};
@@ -218,7 +218,7 @@
 				port {
 					s5k3t2_out: endpoint {
 						remote-endpoint = <&camss_phy1_in>;
-						data-lanes = <1 2 3 4>;
+						data-lanes = <0 1 2 3>;
 						link-frequencies = /bits/ 64 <896000000 300000000>;
 					};
 				};
@@ -249,7 +249,7 @@
 				port {
 					ov8856_out: endpoint {
 						remote-endpoint = <&camss_phy2_in>;
-						data-lanes = <1 2 3 4>;
+						data-lanes = <0 1 2 3>;
 						link-frequencies = /bits/ 64 <360000000>;
 					};
 				};
@@ -301,7 +301,7 @@
 				port {
 					s5k3l6_out: endpoint {
 						remote-endpoint = <&camss_phy3_in>;
-						data-lanes = <1 2 3 4>;
+						data-lanes = <0 1 2 3>;
 						link-frequencies = /bits/ 64 <600000000>;
 					};
 				};
@@ -319,7 +319,7 @@
 				reg = <0>;
 				camss_phy0_in: endpoint {
 					remote-endpoint = <&imx586_out>;
-					data-lanes = <1 2 3 4>;
+					data-lanes = <0 1 2 3>;
 					link-frequencies = /bits/ 64 <1049600000 574400000 870400000 363200000 916800000>;
 				};
 			};
@@ -328,7 +328,7 @@
 				reg = <1>;
 				camss_phy1_in: endpoint {
 					remote-endpoint = <&s5k3t2_out>;
-					data-lanes = <1 2 3 4>;
+					data-lanes = <0 1 2 3>;
 					link-frequencies = /bits/ 64 <896000000 300000000>;
 				};
 			};
@@ -337,7 +337,7 @@
 				reg = <2>;
 				camss_phy2_in: endpoint {
 					remote-endpoint = <&ov8856_out>;
-					data-lanes = <1 2 3 4>;
+					data-lanes = <0 1 2 3>;
 					link-frequencies = /bits/ 64 <360000000>;
 				};
 			};
@@ -346,7 +346,7 @@
 				reg = <3>;
 				camss_phy3_in: endpoint {
 					remote-endpoint = <&s5k3l6_out>;
-					data-lanes = <1 2 3 4>;
+					data-lanes = <0 1 2 3>;
 					link-frequencies = /bits/ 64 <600000000>;
 				};
 			};
