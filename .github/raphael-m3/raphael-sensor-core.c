@@ -34,6 +34,9 @@
 
 #define RAPHAEL_SENSOR_MCLK_RATE	19200000
 #define RAPHAEL_SENSOR_LANES	4
+
+struct raphael_sensor {
+	struct device *dev;
 	const struct raphael_sensor_variant *variant;
 	struct regmap *regmap;
 	struct clk *mclk;
@@ -49,7 +52,11 @@
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
-
+	struct mutex mutex;
+	struct v4l2_ctrl_handler ctrls;
+	struct v4l2_ctrl *link_freq;
+	struct v4l2_ctrl *pixel_rate;
+	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *exposure;
 	const struct raphael_sensor_mode *mode;
@@ -60,13 +67,6 @@
 	bool controls_initialized;
 	bool entity_initialized;
 	bool state_initialized;
-};
-
-static inline struct raphael_sensor *to_raphael_sensor(struct v4l2_subdev *sd)
-	struct v4l2_ctrl *vblank;
-	struct v4l2_ctrl *exposure;
-	const struct raphael_sensor_mode *mode;
-	bool streaming;
 };
 
 static inline struct raphael_sensor *to_raphael_sensor(struct v4l2_subdev *sd)
@@ -84,6 +84,19 @@ static int raphael_write_list(struct raphael_sensor *sensor,
 		const struct raphael_sensor_reg *reg = &list->regs[i];
 
 		ret = cci_write(sensor->regmap, reg->reg, reg->val, NULL);
+		if (ret)
+			return ret;
+		if (reg->delay_us > 10)
+			usleep_range(reg->delay_us, reg->delay_us + 100);
+		else if (reg->delay_us)
+			udelay(reg->delay_us);
+	}
+
+	return 0;
+}
+
+static int raphael_sensor_power_on(struct device *dev)
+{
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct raphael_sensor *sensor = to_raphael_sensor(sd);
 	bool custom1_on = false, dvdd_on = false, dovdd_on = false;
@@ -103,19 +116,6 @@ static int raphael_write_list(struct raphael_sensor *sensor,
 
 	if (sensor->custom1) {
 		/* IMX586: VANA, CUSTOM1, VDIG, VIO, MCLK, RESET. */
-	struct v4l2_subdev *sd = dev_get_drvdata(dev);
-	struct raphael_sensor *sensor = to_raphael_sensor(sd);
-	bool custom1_on = false, dvdd_on = false, dovdd_on = false;
-	bool mclk_on = false;
-	int ret;
-
-	ret = regulator_enable(sensor->avdd);
-	if (ret)
-		return ret;
-	usleep_range(5000, 6000);
-
-	if (sensor->custom1) {
-		/* IMX586: VANA, CUSTOM1, VDIG, VIO, MCLK, RESET. */
 		ret = regulator_enable(sensor->custom1);
 		if (ret)
 			goto rollback;
@@ -123,6 +123,25 @@ static int raphael_write_list(struct raphael_sensor *sensor,
 		ret = regulator_enable(sensor->dvdd);
 		if (ret)
 			goto rollback;
+		dvdd_on = true;
+		ret = regulator_enable(sensor->dovdd);
+		if (ret)
+			goto rollback;
+		dovdd_on = true;
+	} else {
+		/* Other modules: VANA, VIO, VDIG, MCLK, RESET. */
+		ret = regulator_enable(sensor->dovdd);
+		if (ret)
+			goto rollback;
+		dovdd_on = true;
+		ret = regulator_enable(sensor->dvdd);
+		if (ret)
+			goto rollback;
+		dvdd_on = true;
+	}
+
+	ret = clk_prepare_enable(sensor->mclk);
+	if (ret)
 		goto rollback;
 	mclk_on = true;
 
@@ -131,11 +150,8 @@ static int raphael_write_list(struct raphael_sensor *sensor,
 	ret = gpiod_direction_output(sensor->reset_gpio, 0);
 	if (ret)
 		goto rollback;
-		ret = regulator_enable(sensor->dvdd);
-		if (ret)
-			goto rollback;
-		dvdd_on = true;
-	}
+	usleep_range(2000, 3000);
+
 	return 0;
 
 rollback:
@@ -151,6 +167,14 @@ rollback:
 	}
 	if (sensor->custom1) {
 		if (dovdd_on)
+			regulator_disable(sensor->dovdd);
+		if (dvdd_on)
+			regulator_disable(sensor->dvdd);
+		if (custom1_on)
+			regulator_disable(sensor->custom1);
+	} else {
+		if (dvdd_on)
+			regulator_disable(sensor->dvdd);
 		if (dovdd_on)
 			regulator_disable(sensor->dovdd);
 	}
@@ -159,6 +183,10 @@ rollback:
 		usleep_range(20000, 21000);
 	}
 	regulator_disable(sensor->aux);
+	return ret;
+}
+
+static int raphael_sensor_power_off(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct raphael_sensor *sensor = to_raphael_sensor(sd);
@@ -175,6 +203,11 @@ rollback:
 		/* IMX586: MCLK, VIO, VDIG, S5, VANA, L17. */
 		err = regulator_disable(sensor->dovdd);
 		if (!ret)
+			ret = err;
+		err = regulator_disable(sensor->dvdd);
+		if (!ret)
+			ret = err;
+		err = regulator_disable(sensor->custom1);
 		if (!ret)
 			ret = err;
 	} else {
@@ -204,15 +237,12 @@ static int raphael_sensor_suspend(struct device *dev)
 	struct raphael_sensor *sensor = to_raphael_sensor(dev_get_drvdata(dev));
 	int ret;
 
-	const struct raphael_sensor_variant *variant = sensor->variant;
-	int ret;
-
-	if (sensor->removed)
-		return -ENODEV;
-
-	if (ctrl->id == V4L2_CID_VBLANK) {
-		u32 max = sensor->mode->height + ctrl->val -
-			  variant->exposure_margin;
+	mutex_lock(&sensor->mutex);
+	/* Do not suspend a live capture or invalidate an open popup session. */
+	if (sensor->streaming || sensor->stream_fault || sensor->popup_users)
+		ret = -EBUSY;
+	else
+		ret = pm_runtime_force_suspend(dev);
 	mutex_unlock(&sensor->mutex);
 	return ret;
 }
@@ -224,43 +254,13 @@ static const struct dev_pm_ops raphael_sensor_pm_ops = {
 
 static int raphael_sensor_set_ctrl(struct v4l2_ctrl *ctrl)
 {
-		if (!ret)
-			ret = err;
-		err = regulator_disable(sensor->dvdd);
-		if (!ret)
-			ret = err;
-		err = regulator_disable(sensor->custom1);
-		if (!ret)
-			ret = err;
-	} else {
-		/* Other modules: MCLK, VDIG, VIO, VANA. */
-		usleep_range(1000, 2000);
-		err = regulator_disable(sensor->dvdd);
-		if (!ret)
-			ret = err;
-		usleep_range(1000, 2000);
-		err = regulator_disable(sensor->dovdd);
-		if (!ret)
-			ret = err;
-	}
-
-	err = regulator_disable(sensor->avdd);
-	if (!ret)
-		ret = err;
-
-	return ret;
-}
-
-static DEFINE_RUNTIME_DEV_PM_OPS(raphael_sensor_pm_ops,
-				 raphael_sensor_power_off,
-				 raphael_sensor_power_on, NULL);
-
-static int raphael_sensor_set_ctrl(struct v4l2_ctrl *ctrl)
-{
 	struct raphael_sensor *sensor =
 		container_of(ctrl->handler, struct raphael_sensor, ctrls);
 	const struct raphael_sensor_variant *variant = sensor->variant;
 	int ret;
+
+	if (sensor->removed)
+		return -ENODEV;
 
 	if (ctrl->id == V4L2_CID_VBLANK) {
 		u32 max = sensor->mode->height + ctrl->val -
@@ -314,12 +314,12 @@ release_group:
 		int release_ret = raphael_write_list(sensor,
 						     &variant->group_hold_off);
 
+		if (!ret)
 			ret = release_ret;
 	}
 
 	pm_runtime_put(sensor->dev);
 	return ret;
-}
 }
 
 static const struct v4l2_ctrl_ops raphael_sensor_ctrl_ops = {
@@ -426,14 +426,13 @@ static int raphael_sensor_enum_size(struct v4l2_subdev *sd,
 		return -EINVAL;
 
 	for (i = 0; i < sensor->variant->num_modes; i++) {
-	u64 best_distance = U64_MAX;
-	unsigned int i;
+		const struct raphael_sensor_mode *mode =
+			&sensor->variant->modes[i];
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
-	    (sensor->streaming || sensor->stream_fault))
-		return -EBUSY;
-
-	for (i = 0; i < sensor->variant->num_modes; i++) {
+		for (j = 0; j < i; j++)
+			if (sensor->variant->modes[j].width == mode->width &&
+			    sensor->variant->modes[j].height == mode->height)
+				break;
 		if (j < i)
 			continue;
 		if (count++ != fse->index)
@@ -486,14 +485,15 @@ static int raphael_sensor_set_fmt(struct v4l2_subdev *sd,
 	u64 best_distance = U64_MAX;
 	unsigned int i;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && sensor->streaming)
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    (sensor->streaming || sensor->stream_fault))
+		return -EBUSY;
 
-	if (fival->which != V4L2_SUBDEV_FORMAT_ACTIVE ||
-	    !fival->interval.numerator || !fival->interval.denominator ||
-	    sensor->streaming || sensor->stream_fault)
-		return -EINVAL;
+	for (i = 0; i < sensor->variant->num_modes; i++) {
+		u64 dx, dy, distance;
 
-	requested = div_u64((u64)fival->interval.denominator * 100,
+		mode = &sensor->variant->modes[i];
+		dx = mode->width > fmt->format.width ?
 			mode->width - fmt->format.width :
 			fmt->format.width - mode->width;
 		dy = mode->height > fmt->format.height ?
@@ -546,9 +546,65 @@ static int raphael_sensor_set_interval(
 
 	if (fival->which != V4L2_SUBDEV_FORMAT_ACTIVE ||
 	    !fival->interval.numerator || !fival->interval.denominator ||
-	    sensor->streaming)
+	    sensor->streaming || sensor->stream_fault)
 		return -EINVAL;
 
+	requested = div_u64((u64)fival->interval.denominator * 100,
+			    fival->interval.numerator);
+	for (i = 0; i < sensor->variant->num_modes; i++) {
+		const struct raphael_sensor_mode *mode =
+			&sensor->variant->modes[i];
+		u64 delta;
+
+		if (mode->width != sensor->mode->width ||
+		    mode->height != sensor->mode->height)
+			continue;
+		delta = mode->fps_x100 > requested ?
+			mode->fps_x100 - requested : requested - mode->fps_x100;
+		if (delta < difference) {
+			best = mode;
+			difference = delta;
+		}
+	}
+
+	if (!best)
+		return -EINVAL;
+	sensor->mode = best;
+	raphael_sensor_update_controls(sensor);
+	fival->interval.numerator = best->hts *
+		(best->height + sensor->vblank->val);
+	fival->interval.denominator = best->pixel_rate;
+	return 0;
+}
+
+static int raphael_sensor_init_state(struct v4l2_subdev *sd,
+				     struct v4l2_subdev_state *state)
+{
+	struct raphael_sensor *sensor = to_raphael_sensor(sd);
+	struct v4l2_mbus_framefmt *fmt =
+		v4l2_subdev_state_get_format(state, 0);
+
+	fmt->width = sensor->mode->width;
+	fmt->height = sensor->mode->height;
+	fmt->code = sensor->variant->mbus_code;
+	fmt->field = V4L2_FIELD_NONE;
+	return 0;
+}
+
+static int raphael_sensor_start_streaming(struct raphael_sensor *sensor)
+{
+	const struct raphael_sensor_variant *variant = sensor->variant;
+	int ret;
+
+	ret = raphael_write_list(sensor, &variant->init);
+	if (ret)
+		return ret;
+	ret = raphael_write_list(sensor, &sensor->mode->settings);
+	if (ret)
+		return ret;
+	ret = __v4l2_ctrl_handler_setup(&sensor->ctrls);
+	if (ret)
+		return ret;
 	return raphael_write_list(sensor, &variant->stream_on);
 }
 
@@ -611,6 +667,103 @@ static int raphael_sensor_close(struct v4l2_subdev *sd,
 }
 
 static int raphael_sensor_set_stream(struct v4l2_subdev *sd, int enable)
+{
+	struct raphael_sensor *sensor = to_raphael_sensor(sd);
+	struct v4l2_subdev_state *state;
+	int ret = 0, err;
+
+	state = v4l2_subdev_lock_and_get_active_state(sd);
+	if (sensor->removed) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	if (enable && sensor->stream_fault) {
+		/* Failed STREAMON may never receive STREAMOFF from the bridge. */
+		ret = raphael_write_list(sensor, &sensor->variant->stream_off);
+		if (ret)
+			goto unlock;
+		sensor->streaming = false;
+		sensor->stream_fault = false;
+		pm_runtime_put(sensor->dev);
+		ret = raphael_sensor_popup_put(sensor);
+		if (ret)
+			goto unlock;
+	}
+	if (!sensor->stream_fault && sensor->streaming == !!enable)
+		goto unlock;
+
+	if (enable) {
+		/* Capture through a video node need not open the sensor devnode. */
+		ret = raphael_sensor_popup_get(sensor);
+		if (ret)
+			goto unlock;
+		if (sensor->popup_motor) {
+			ret = drv8846_camera_ready(sensor->popup_motor);
+			if (ret)
+				goto put_popup;
+		}
+		ret = pm_runtime_resume_and_get(sensor->dev);
+		if (ret < 0)
+			goto put_popup;
+		ret = raphael_sensor_start_streaming(sensor);
+		if (ret) {
+			/* A partial start may already have enabled the sensor. */
+			err = raphael_write_list(sensor, &sensor->variant->stream_off);
+			if (err) {
+				sensor->stream_fault = true;
+				dev_err(sensor->dev, "failed to stop partial stream: %d\n", err);
+				goto unlock;
+			}
+			pm_runtime_put(sensor->dev);
+			goto put_popup;
+		}
+		sensor->streaming = true;
+	} else {
+		ret = raphael_write_list(sensor, &sensor->variant->stream_off);
+		if (ret) {
+			sensor->stream_fault = true;
+			goto unlock;
+		}
+		sensor->streaming = false;
+		sensor->stream_fault = false;
+		pm_runtime_put(sensor->dev);
+		ret = raphael_sensor_popup_put(sensor);
+	}
+	goto unlock;
+
+put_popup:
+	raphael_sensor_popup_put(sensor);
+unlock:
+	v4l2_subdev_unlock_state(state);
+	return ret;
+}
+
+static const struct v4l2_subdev_core_ops raphael_sensor_core_ops = {
+	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
+	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+};
+
+static const struct v4l2_subdev_video_ops raphael_sensor_video_ops = {
+	.s_stream = raphael_sensor_set_stream,
+};
+
+static const struct v4l2_subdev_pad_ops raphael_sensor_pad_ops = {
+	.enum_mbus_code = raphael_sensor_enum_code,
+	.enum_frame_size = raphael_sensor_enum_size,
+	.enum_frame_interval = raphael_sensor_enum_interval,
+	.get_fmt = v4l2_subdev_get_fmt,
+	.set_fmt = raphael_sensor_set_fmt,
+	.get_frame_interval = raphael_sensor_get_interval,
+	.set_frame_interval = raphael_sensor_set_interval,
+};
+
+static const struct v4l2_subdev_ops raphael_sensor_subdev_ops = {
+	.core = &raphael_sensor_core_ops,
+	.video = &raphael_sensor_video_ops,
+	.pad = &raphael_sensor_pad_ops,
+};
+
+static const struct media_entity_operations raphael_sensor_entity_ops = {
 	.link_validate = v4l2_subdev_link_validate,
 };
 
@@ -655,6 +808,44 @@ static const struct v4l2_subdev_internal_ops raphael_sensor_internal_ops = {
 	.close = raphael_sensor_close,
 	.release = raphael_sensor_release,
 };
+
+static int raphael_sensor_check_endpoint(struct raphael_sensor *sensor)
+{
+	struct v4l2_fwnode_endpoint bus = {
+		.bus_type = V4L2_MBUS_CSI2_DPHY,
+	};
+	struct fwnode_handle *endpoint;
+	unsigned int i, j;
+	int ret;
+
+	endpoint = fwnode_graph_get_next_endpoint(dev_fwnode(sensor->dev),
+						  NULL);
+	if (!endpoint)
+		return -EINVAL;
+
+	ret = v4l2_fwnode_endpoint_alloc_parse(endpoint, &bus);
+	fwnode_handle_put(endpoint);
+	if (ret)
+		return ret;
+
+	if (bus.bus.mipi_csi2.num_data_lanes != RAPHAEL_SENSOR_LANES) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	for (i = 0; i < sensor->variant->num_link_frequencies; i++) {
+		for (j = 0; j < bus.nr_of_link_frequencies; j++)
+			if (sensor->variant->link_frequencies[i] ==
+			    bus.link_frequencies[j])
+				break;
+		if (j == bus.nr_of_link_frequencies) {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
+
+out:
+	v4l2_fwnode_endpoint_free(&bus);
 	return ret;
 }
 
@@ -667,6 +858,34 @@ static void raphael_sensor_shutdown(struct raphael_sensor *sensor)
 	v4l2_async_unregister_subdev(&sensor->sd);
 	pm_runtime_disable(sensor->dev);
 	if (sensor->streaming || sensor->stream_fault) {
+		pm_runtime_put_noidle(sensor->dev);
+		sensor->streaming = false;
+		sensor->stream_fault = false;
+	}
+	if (!pm_runtime_status_suspended(sensor->dev)) {
+		if (raphael_sensor_power_off(sensor->dev))
+			dev_err(sensor->dev, "failed to power down sensor during teardown\n");
+		pm_runtime_set_suspended(sensor->dev);
+	}
+	/* Removal never retracts around uncertain sensor or actuator state. */
+	if (sensor->popup_motor) {
+		if (sensor->popup_users)
+			drv8846_camera_abort(sensor->popup_motor);
+		drv8846_put(sensor->popup_motor);
+		sensor->popup_motor = NULL;
+		sensor->popup_users = 0;
+	}
+}
+
+static int raphael_sensor_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct raphael_sensor *sensor;
+	const struct raphael_sensor_variant *variant;
+	u64 chip_id;
+	int ret;
+
+	variant = device_get_match_data(dev);
 	if (!variant)
 		return -ENODEV;
 
@@ -678,9 +897,10 @@ static void raphael_sensor_shutdown(struct raphael_sensor *sensor)
 	sensor->dev = dev;
 	sensor->variant = variant;
 	sensor->mode = &variant->modes[0];
-	if (sensor->popup_motor) {
-		if (sensor->popup_users)
-			drv8846_camera_abort(sensor->popup_motor);
+	mutex_init(&sensor->mutex);
+	v4l2_i2c_subdev_init(&sensor->sd, client, &raphael_sensor_subdev_ops);
+	sensor->sd.internal_ops = &raphael_sensor_internal_ops;
+
 	sensor->regmap = devm_cci_regmap_init_i2c(client, 16);
 	if (IS_ERR(sensor->regmap)) {
 		ret = PTR_ERR(sensor->regmap);
@@ -745,223 +965,9 @@ static void raphael_sensor_shutdown(struct raphael_sensor *sensor)
 	if (ret)
 		goto put_sensor;
 
-	ret = raphael_sensor_init_controls(sensor);
-	if (ret)
-		goto power_off;
-	sensor->controls_initialized = true;
-
-	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
-	sensor->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
-		sensor->stream_fault = false;
-	sensor->sd.entity.ops = &raphael_sensor_entity_ops;
-	ret = media_entity_pads_init(&sensor->sd.entity, 1, &sensor->pad);
-	if (ret)
-		goto power_off;
-	sensor->entity_initialized = true;
-
-	sensor->sd.state_lock = &sensor->mutex;
-	ret = v4l2_subdev_init_finalize(&sensor->sd);
-	if (ret)
-		goto power_off;
-	sensor->state_initialized = true;
-
-	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
-	fmt->height = sensor->mode->height;
-	fmt->code = sensor->variant->mbus_code;
-	fmt->field = V4L2_FIELD_NONE;
-	return 0;
-
-cleanup_subdev:
-	raphael_sensor_shutdown(sensor);
-	kref_put(&sensor->ref, raphael_sensor_free);
-	return ret;
-power_off:
-	raphael_sensor_power_off(dev);
-put_sensor:
-	if (sensor->popup_motor)
-		drv8846_put(sensor->popup_motor);
-	kref_put(&sensor->ref, raphael_sensor_free);
-	return ret;
-}
-
-	return raphael_write_list(sensor, &variant->stream_on);
-}
-
-static int raphael_sensor_set_stream(struct v4l2_subdev *sd, int enable)
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct raphael_sensor *sensor = to_raphael_sensor(sd);
-
-	raphael_sensor_shutdown(sensor);
-	/* Open file handles retain the subdev, controls and state mutex. */
-	kref_put(&sensor->ref, raphael_sensor_free);
-}
-
-static const struct of_device_id raphael_sensor_of_match[] = {
-			raphael_write_list(sensor, &sensor->variant->stream_off);
-			pm_runtime_put(sensor->dev);
-			goto unlock;
-		}
-		sensor->streaming = true;
-	} else {
-		ret = raphael_write_list(sensor, &sensor->variant->stream_off);
-		sensor->streaming = false;
-		pm_runtime_put(sensor->dev);
-	}
-
-unlock:
-	v4l2_subdev_unlock_state(state);
-	return ret;
-}
-
-static const struct v4l2_subdev_core_ops raphael_sensor_core_ops = {
-	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
-	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
-};
-
-static const struct v4l2_subdev_video_ops raphael_sensor_video_ops = {
-	.s_stream = raphael_sensor_set_stream,
-};
-
-static const struct v4l2_subdev_pad_ops raphael_sensor_pad_ops = {
-	.enum_mbus_code = raphael_sensor_enum_code,
-	.enum_frame_size = raphael_sensor_enum_size,
-	.enum_frame_interval = raphael_sensor_enum_interval,
-	.get_fmt = v4l2_subdev_get_fmt,
-	.set_fmt = raphael_sensor_set_fmt,
-	.get_frame_interval = raphael_sensor_get_interval,
-	.set_frame_interval = raphael_sensor_set_interval,
-};
-
-static const struct v4l2_subdev_ops raphael_sensor_subdev_ops = {
-	.core = &raphael_sensor_core_ops,
-	.video = &raphael_sensor_video_ops,
-	.pad = &raphael_sensor_pad_ops,
-};
-
-static const struct media_entity_operations raphael_sensor_entity_ops = {
-	.link_validate = v4l2_subdev_link_validate,
-};
-
-static const struct v4l2_subdev_internal_ops raphael_sensor_internal_ops = {
-	.init_state = raphael_sensor_init_state,
-};
-
-static int raphael_sensor_check_endpoint(struct raphael_sensor *sensor)
-{
-	struct v4l2_fwnode_endpoint bus = {
-		.bus_type = V4L2_MBUS_CSI2_DPHY,
-	};
-	struct fwnode_handle *endpoint;
-	unsigned int i, j;
-	int ret;
-
-	endpoint = fwnode_graph_get_next_endpoint(dev_fwnode(sensor->dev),
-						  NULL);
-	if (!endpoint)
-		return -EINVAL;
-
-	ret = v4l2_fwnode_endpoint_alloc_parse(endpoint, &bus);
-	fwnode_handle_put(endpoint);
-	if (ret)
-		return ret;
-
-	if (bus.bus.mipi_csi2.num_data_lanes != RAPHAEL_SENSOR_LANES) {
-		ret = -EINVAL;
-		goto out;
-	}
-
-	for (i = 0; i < sensor->variant->num_link_frequencies; i++) {
-		for (j = 0; j < bus.nr_of_link_frequencies; j++)
-			if (sensor->variant->link_frequencies[i] ==
-			    bus.link_frequencies[j])
-				break;
-		if (j == bus.nr_of_link_frequencies) {
-			ret = -EINVAL;
-			goto out;
-		}
-	}
-
-out:
-	v4l2_fwnode_endpoint_free(&bus);
-	return ret;
-}
-
-static int raphael_sensor_probe(struct i2c_client *client)
-{
-	struct device *dev = &client->dev;
-	struct raphael_sensor *sensor;
-	const struct raphael_sensor_variant *variant;
-	u64 chip_id;
-	int ret;
-
-	variant = device_get_match_data(dev);
-	if (!variant)
-		return -ENODEV;
-
-	sensor = devm_kzalloc(dev, sizeof(*sensor), GFP_KERNEL);
-	if (!sensor)
-		return -ENOMEM;
-
-	sensor->dev = dev;
-	sensor->variant = variant;
-	sensor->mode = &variant->modes[0];
-	mutex_init(&sensor->mutex);
-	v4l2_i2c_subdev_init(&sensor->sd, client, &raphael_sensor_subdev_ops);
-	sensor->sd.internal_ops = &raphael_sensor_internal_ops;
-
-	sensor->regmap = devm_cci_regmap_init_i2c(client, 16);
-	if (IS_ERR(sensor->regmap)) {
-		ret = PTR_ERR(sensor->regmap);
-		goto destroy_mutex;
-	}
-
-	sensor->mclk = devm_v4l2_sensor_clk_get(dev, NULL);
-	if (IS_ERR(sensor->mclk)) {
-		ret = PTR_ERR(sensor->mclk);
-		goto destroy_mutex;
-	}
-	if (clk_get_rate(sensor->mclk) != RAPHAEL_SENSOR_MCLK_RATE) {
-		ret = -EINVAL;
-		goto destroy_mutex;
-	}
-
-	sensor->avdd = devm_regulator_get(dev, "avdd");
-	if (IS_ERR(sensor->avdd)) {
-		ret = PTR_ERR(sensor->avdd);
-		goto destroy_mutex;
-	}
-	sensor->dvdd = devm_regulator_get(dev, "dvdd");
-	if (IS_ERR(sensor->dvdd)) {
-		ret = PTR_ERR(sensor->dvdd);
-		goto destroy_mutex;
-	}
-	sensor->dovdd = devm_regulator_get(dev, "dovdd");
-	if (IS_ERR(sensor->dovdd)) {
-		ret = PTR_ERR(sensor->dovdd);
-		goto destroy_mutex;
-	}
-	if (variant->custom1_supply) {
-		sensor->custom1 = devm_regulator_get(dev, "custom1");
-		if (IS_ERR(sensor->custom1)) {
-			ret = PTR_ERR(sensor->custom1);
-			goto destroy_mutex;
-		}
-	}
-
-	sensor->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR(sensor->reset_gpio)) {
-		ret = PTR_ERR(sensor->reset_gpio);
-		goto destroy_mutex;
-	}
-
-	ret = raphael_sensor_check_endpoint(sensor);
-	if (ret)
-		goto destroy_mutex;
-
 	ret = raphael_sensor_power_on(dev);
 	if (ret)
-		goto destroy_mutex;
+		goto put_sensor;
 
 	ret = cci_read(sensor->regmap, CCI_REG16(variant->chip_id_register),
 		       &chip_id, NULL);
@@ -977,6 +983,7 @@ static int raphael_sensor_probe(struct i2c_client *client)
 	ret = raphael_sensor_init_controls(sensor);
 	if (ret)
 		goto power_off;
+	sensor->controls_initialized = true;
 
 	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
 	sensor->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
@@ -985,12 +992,14 @@ static int raphael_sensor_probe(struct i2c_client *client)
 	sensor->sd.entity.ops = &raphael_sensor_entity_ops;
 	ret = media_entity_pads_init(&sensor->sd.entity, 1, &sensor->pad);
 	if (ret)
-		goto free_controls;
+		goto power_off;
+	sensor->entity_initialized = true;
 
 	sensor->sd.state_lock = &sensor->mutex;
 	ret = v4l2_subdev_init_finalize(&sensor->sd);
 	if (ret)
-		goto free_entity;
+		goto power_off;
+	sensor->state_initialized = true;
 
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
@@ -1002,17 +1011,15 @@ static int raphael_sensor_probe(struct i2c_client *client)
 	return 0;
 
 cleanup_subdev:
-	pm_runtime_disable(dev);
-	pm_runtime_set_suspended(dev);
-	v4l2_subdev_cleanup(&sensor->sd);
-free_entity:
-	media_entity_cleanup(&sensor->sd.entity);
-free_controls:
-	v4l2_ctrl_handler_free(&sensor->ctrls);
+	raphael_sensor_shutdown(sensor);
+	kref_put(&sensor->ref, raphael_sensor_free);
+	return ret;
 power_off:
 	raphael_sensor_power_off(dev);
-destroy_mutex:
-	mutex_destroy(&sensor->mutex);
+put_sensor:
+	if (sensor->popup_motor)
+		drv8846_put(sensor->popup_motor);
+	kref_put(&sensor->ref, raphael_sensor_free);
 	return ret;
 }
 
@@ -1021,16 +1028,9 @@ static void raphael_sensor_remove(struct i2c_client *client)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct raphael_sensor *sensor = to_raphael_sensor(sd);
 
-	v4l2_async_unregister_subdev(sd);
-	v4l2_subdev_cleanup(sd);
-	media_entity_cleanup(&sd->entity);
-	v4l2_ctrl_handler_free(&sensor->ctrls);
-	pm_runtime_disable(sensor->dev);
-	if (!pm_runtime_status_suspended(sensor->dev)) {
-		raphael_sensor_power_off(sensor->dev);
-		pm_runtime_set_suspended(sensor->dev);
-	}
-	mutex_destroy(&sensor->mutex);
+	raphael_sensor_shutdown(sensor);
+	/* Open file handles retain the subdev, controls and state mutex. */
+	kref_put(&sensor->ref, raphael_sensor_free);
 }
 
 static const struct of_device_id raphael_sensor_of_match[] = {
