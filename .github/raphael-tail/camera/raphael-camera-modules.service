@@ -1,0 +1,18 @@
+[Unit]
+Description=Load Raphael (sm8150) camera and Venus video kernel modules
+Documentation=https://github.com/20499402/redmi-k20-pro-linux
+After=phonewave-tail-packages.service systemd-modules-load.service
+ConditionPathExists=/usr/lib/modules/%v/kernel/drivers/media/platform/qcom/camss/qcom-camss.ko
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/modprobe qcom-camss
+ExecStart=/usr/bin/modprobe venus-core
+ExecStart=/usr/bin/modprobe venus-dec
+ExecStart=/usr/bin/modprobe venus-enc
+ExecStart=/usr/bin/modprobe i2c-qcom-cci
+ExecStart=/usr/bin/modprobe camcc-sm8150
+
+[Install]
+WantedBy=multi-user.target
